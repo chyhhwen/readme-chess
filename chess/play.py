@@ -96,21 +96,102 @@ def record_result(state, board):
 
 # ---------------------------------------------------------------- engine
 
-def centrality(square):
-    file, rank = chess.square_file(square), chess.square_rank(square)
-    return -(abs(3.5 - file) + abs(3.5 - rank))  # 0 is best, -7 worst
+# Piece-square tables (Simplified Evaluation Function). Written as seen by
+# White: first row is rank 8, last row is rank 1, columns a..h.
+PST = {
+    chess.PAWN: [
+         0,   0,   0,   0,   0,   0,   0,   0,
+        50,  50,  50,  50,  50,  50,  50,  50,
+        10,  10,  20,  30,  30,  20,  10,  10,
+         5,   5,  10,  25,  25,  10,   5,   5,
+         0,   0,   0,  20,  20,   0,   0,   0,
+         5,  -5, -10,   0,   0, -10,  -5,   5,
+         5,  10,  10, -20, -20,  10,  10,   5,
+         0,   0,   0,   0,   0,   0,   0,   0,
+    ],
+    chess.KNIGHT: [
+        -50, -40, -30, -30, -30, -30, -40, -50,
+        -40, -20,   0,   0,   0,   0, -20, -40,
+        -30,   0,  10,  15,  15,  10,   0, -30,
+        -30,   5,  15,  20,  20,  15,   5, -30,
+        -30,   0,  15,  20,  20,  15,   0, -30,
+        -30,   5,  10,  15,  15,  10,   5, -30,
+        -40, -20,   0,   5,   5,   0, -20, -40,
+        -50, -40, -30, -30, -30, -30, -40, -50,
+    ],
+    chess.BISHOP: [
+        -20, -10, -10, -10, -10, -10, -10, -20,
+        -10,   0,   0,   0,   0,   0,   0, -10,
+        -10,   0,   5,  10,  10,   5,   0, -10,
+        -10,   5,   5,  10,  10,   5,   5, -10,
+        -10,   0,  10,  10,  10,  10,   0, -10,
+        -10,  10,  10,  10,  10,  10,  10, -10,
+        -10,   5,   0,   0,   0,   0,   5, -10,
+        -20, -10, -10, -10, -10, -10, -10, -20,
+    ],
+    chess.ROOK: [
+          0,   0,   0,   0,   0,   0,   0,   0,
+          5,  10,  10,  10,  10,  10,  10,   5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+          0,   0,   0,   5,   5,   0,   0,   0,
+    ],
+    chess.QUEEN: [
+        -20, -10, -10,  -5,  -5, -10, -10, -20,
+        -10,   0,   0,   0,   0,   0,   0, -10,
+        -10,   0,   5,   5,   5,   5,   0, -10,
+         -5,   0,   5,   5,   5,   5,   0,  -5,
+          0,   0,   5,   5,   5,   5,   0,  -5,
+        -10,   5,   5,   5,   5,   5,   0, -10,
+        -10,   0,   5,   0,   0,   0,   0, -10,
+        -20, -10, -10,  -5,  -5, -10, -10, -20,
+    ],
+    chess.KING: [  # middlegame: stay castled
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -20, -30, -30, -40, -40, -30, -30, -20,
+        -10, -20, -20, -20, -20, -20, -20, -10,
+         20,  20,   0,   0,   0,   0,  20,  20,
+         20,  30,  10,   0,   0,  10,  30,  20,
+    ],
+}
+KING_ENDGAME = [  # endgame: walk to the centre
+    -50, -40, -30, -20, -20, -30, -40, -50,
+    -30, -20, -10,   0,   0, -10, -20, -30,
+    -30, -10,  20,  30,  30,  20, -10, -30,
+    -30, -10,  30,  40,  40,  30, -10, -30,
+    -30, -10,  30,  40,  40,  30, -10, -30,
+    -30, -10,  20,  30,  30,  20, -10, -30,
+    -30, -30,   0,   0,   0,   0, -30, -30,
+    -50, -30, -30, -30, -30, -30, -30, -50,
+]
+ENDGAME_MATERIAL = 1300  # non-pawn, non-king material of both sides
+
+
+def pst_value(piece_type, color, square, endgame=False):
+    file, rank = square % 8, square // 8
+    # Tables are drawn from White's side; mirror the rank for Black.
+    row = 7 - rank if color == chess.WHITE else rank
+    table = KING_ENDGAME if (endgame and piece_type == chess.KING) \
+        else PST[piece_type]
+    return table[row * 8 + file]
 
 
 def evaluate(board):
     """Score from the side to move's point of view."""
+    pieces = board.piece_map().items()
+    heavy = sum(VALUES[p.piece_type] for _, p in pieces
+                if p.piece_type not in (chess.PAWN, chess.KING))
+    endgame = heavy <= ENDGAME_MATERIAL
     score = 0
-    for square, piece in board.piece_map().items():
-        value = VALUES[piece.piece_type]
-        if piece.piece_type in (chess.KNIGHT, chess.BISHOP, chess.PAWN):
-            value += int(4 * centrality(square)) + 14
-        if piece.piece_type == chess.PAWN:
-            rank = chess.square_rank(square)
-            value += 6 * (rank if piece.color == chess.WHITE else 7 - rank)
+    for square, piece in pieces:
+        value = VALUES[piece.piece_type] + pst_value(
+            piece.piece_type, piece.color, square, endgame)
         score += value if piece.color == board.turn else -value
     return score
 
@@ -288,8 +369,15 @@ def render(state, repo):
                       else ""))
         out.append("")
 
-    out.append('<p align="center">'
-               '<img src="board.svg" width="400" alt="棋盤" /></p>')
+    # A new URL every move, so neither GitHub's image cache nor the
+    # browser can serve the previous board.
+    r = state["record"]
+    games = r["white"] + r["black"] + r["draw"]
+    branch = os.environ.get("GITHUB_REF_NAME") or "main"
+    src = (f"https://raw.githubusercontent.com/{repo}/{branch}/board.svg"
+           f"?v={games}-{len(state['moves'])}")
+    out.append(f'<p align="center"><img src="{src}" width="400" '
+               'alt="棋盤" /></p>')
     out.append("")
 
     outcome = board.outcome(claim_draw=True)
