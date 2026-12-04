@@ -1,6 +1,13 @@
 {
-  "moves": [],
-  "last": null,
+  "moves": [
+    "e2e4",
+    "a7a5"
+  ],
+  "last": {
+    "user": "chyhhwen",
+    "white": "e4",
+    "black": "a5"
+  },
   "record": {
     "white": 0,
     "black": 0,
