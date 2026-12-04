@@ -1,12 +1,14 @@
 {
   "moves": [
     "e2e4",
-    "a7a5"
+    "a7a5",
+    "d2d4",
+    "g8f6"
   ],
   "last": {
     "user": "chyhhwen",
-    "white": "e4",
-    "black": "a5"
+    "white": "d4",
+    "black": "Nf6"
   },
   "record": {
     "white": 0,
