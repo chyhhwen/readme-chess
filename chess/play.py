@@ -6,37 +6,33 @@ Inputs come from environment variables (never interpolated into a shell):
   ISSUE_USER    GitHub login of the issue author
   REPO          "owner/repo" of this chess repo (not the profile repo)
 
-Writes README.md and board.svg in this repo only. The profile repo just
-embeds board.svg, so no token ever needs write access to it.
+Writes README.md, board.svg and board-night.svg in this repo only. The
+profile repo just embeds the two pictures, so no token ever needs write
+access to it.
   COMMENT_FILE  where to write the reply posted on the issue
 """
 
+import html
 import json
 import os
 import random
 import re
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import chess
-import chess.svg
+
+import catboard
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "chess" / "state.json"
 README = ROOT / "README.md"
-# Embedded by the profile README, so it must stay at this path.
-BOARD_SVG = ROOT / "board.svg"
-GRUVBOX = {
-    "square light": "#ebdbb2",
-    "square dark": "#a89984",
-    "square light lastmove": "#fabd2f",
-    "square dark lastmove": "#d79921",
-    "margin": "#282828",
-    "coord": "#ebdbb2",
-    "inner border": "#282828",
-    "outer border": "#282828",
-}
+# Embedded by the profile README, so they must stay at these paths.
+BOARD_SVG = ROOT / "board.svg"  # light theme: daytime
+BOARD_NIGHT_SVG = ROOT / "board-night.svg"  # dark theme: same game, at night
+TAIWAN = timezone(timedelta(hours=8))
 START = "<!-- CHESS:START -->"
 END = "<!-- CHESS:END -->"
 
@@ -50,8 +46,15 @@ VALUES = {
     chess.QUEEN: 900,
     chess.KING: 0,
 }
-# Text variation selector: stops ♟ etc. from rendering as colour emoji.
-VS15 = "︎"
+# In the order the move table lists them.
+PIECES = (
+    (chess.PAWN, "p", "士兵"),
+    (chess.KNIGHT, "n", "騎士"),
+    (chess.BISHOP, "b", "主教"),
+    (chess.ROOK, "r", "城堡"),
+    (chess.QUEEN, "q", "皇后"),
+    (chess.KING, "k", "國王"),
+)
 
 
 # ---------------------------------------------------------------- state
@@ -292,43 +295,56 @@ class Engine:
 # ---------------------------------------------------------------- render
 
 def issue_link(repo, title):
-    body = "直接按下 **Submit new issue** 就好，不用修改任何內容。"
+    body = "直接送出就好，不用改任何內容。"
     query = urllib.parse.urlencode({"title": title, "body": body})
     return f"https://github.com/{repo}/issues/new?{query}"
 
 
-def piece_char(piece):
-    return piece.unicode_symbol() + VS15 if piece else " "
+def headline(board, outcome):
+    """The big words on the picture."""
+    if outcome is None:
+        return "白貓被將軍！" if board.is_check() else "輪到白貓"
+    if outcome.winner is None:
+        return "和棋"
+    return "白貓贏了！" if outcome.winner is chess.WHITE else "黑貓贏了！"
 
 
-def write_svg(board):
-    svg = chess.svg.board(
-        board,
-        lastmove=board.move_stack[-1] if board.move_stack else None,
-        check=board.king(board.turn) if board.is_check() else None,
-        size=400,
-        coordinates=True,
-        colors=GRUVBOX,
-    )
-    BOARD_SVG.write_text(svg, encoding="utf-8")
+def write_boards(state, board):
+    outcome = board.outcome(claim_draw=True)
+    season = catboard.season_of(datetime.now(TAIWAN).month)
+    for path, night in ((BOARD_SVG, False), (BOARD_NIGHT_SVG, True)):
+        svg = catboard.draw(
+            board, state.get("last"), state["record"],
+            headline(board, outcome), "開新局" if outcome else "選一步",
+            season, night)
+        path.write_text(svg, encoding="utf-8")
 
 
 def render_moves(board, repo):
     groups = {}
     for move in board.legal_moves:
         groups.setdefault(move.from_square, []).append(move)
-    lines = []
-    for square in sorted(groups, key=lambda s: (chess.square_file(s),
-                                                 chess.square_rank(s))):
-        piece = piece_char(board.piece_at(square))
-        links = []
-        for move in sorted(groups[square], key=lambda m: m.uci()):
-            label = board.san(move)
-            url = issue_link(repo, f"chess|move|{move.uci()}")
-            links.append(f"[{label}]({url})")
-        name = chess.square_name(square)
-        lines.append(f"- {piece} **{name}** → " + " · ".join(links))
-    return "\n".join(lines)
+    rows = []
+    for kind, icon, name in PIECES:
+        squares = sorted((s for s in groups
+                          if board.piece_type_at(s) == kind),
+                         key=lambda s: (chess.square_file(s),
+                                        chess.square_rank(s)))
+        if not squares:
+            continue
+        cells = []
+        for square in squares:
+            links = " ".join(
+                f'<a href="{html.escape(issue_link(repo, f"chess|move|{m.uci()}"))}">'
+                f"<code>{board.san(m)}</code></a>"
+                for m in sorted(groups[square], key=lambda m: m.uci()))
+            cells.append(f"<b>{chess.square_name(square)}</b>&nbsp;&nbsp;{links}")
+        # Pawns have few moves each: let them share lines.
+        joined = ("&emsp; " if kind == chess.PAWN else "<br>").join(cells)
+        rows.append(f'<tr><td nowrap width="112"><img src="chess/art/{icon}.svg" width="42"'
+                    f' align="absmiddle" alt="">&nbsp; {name}</td>'
+                    f"<td>{joined}</td></tr>")
+    return "<table>\n" + "\n".join(rows) + "\n</table>"
 
 
 def user_link(login):
@@ -337,9 +353,9 @@ def user_link(login):
 
 def describe_outcome(outcome):
     if outcome.winner is chess.WHITE:
-        return "🎉 白棋（訪客）獲勝！"
+        return "🎉 白貓（訪客）獲勝！"
     if outcome.winner is chess.BLACK:
-        return "🤖 黑棋（AI）獲勝！"
+        return "🤖 黑貓（AI）獲勝！"
     reasons = {
         chess.Termination.STALEMATE: "逼和",
         chess.Termination.INSUFFICIENT_MATERIAL: "子力不足",
@@ -353,52 +369,53 @@ def describe_outcome(outcome):
 
 def render(state, repo):
     board = board_from(state)
+    outcome = board.outcome(claim_draw=True)
     last = state.get("last")
-    owner = repo.split("/")[0]
-
-    out = ["你執**白棋**，點下面的走法會開一個 Issue，"
-           "送出後約一分鐘 AI 會回一步黑棋，重新整理就看得到。", ""]
-    out.append(f"<sub>← 回到 [{owner} 的個人頁]"
-               f"(https://github.com/{owner})</sub>")
-    out.append("")
-
-    if last:
-        out.append(f"上一回合：{user_link(last['user'])} 走 "
-                   f"`{last['white']}`"
-                   + (f"，AI 回 `{last['black']}`" if last.get("black")
-                      else ""))
-        out.append("")
+    r = state["record"]
 
     # A new URL every move, so neither GitHub's image cache nor the
     # browser can serve the previous board.
-    r = state["record"]
     games = r["white"] + r["black"] + r["draw"]
     branch = os.environ.get("GITHUB_REF_NAME") or "main"
-    src = (f"https://raw.githubusercontent.com/{repo}/{branch}/board.svg"
-           f"?v={games}-{len(state['moves'])}")
-    out.append(f'<p align="center"><img src="{src}" width="400" '
-               'alt="棋盤" /></p>')
-    out.append("")
+    base = f"https://raw.githubusercontent.com/{repo}/{branch}"
+    version = f"?v={games}-{len(state['moves'])}"
+    new_game = issue_link(repo, "chess|new")
+    target = html.escape(new_game) if outcome else "#選一步"
+    alt = f"第 {catboard.round_of(board)} 回合，{headline(board, outcome)}"
+    out = [
+        '<p align="center">',
+        f'  <a href="{target}">',
+        "    <picture>",
+        '      <source media="(prefers-color-scheme: dark)"'
+        f' srcset="{base}/board-night.svg{version}">',
+        f'      <img src="{base}/board.svg{version}" width="100%"'
+        f' alt="花園裡的貓棋盤：{alt}">',
+        "    </picture>",
+        "  </a>",
+        "</p>",
+        "",
+    ]
 
-    outcome = board.outcome(claim_draw=True)
     if outcome:
-        out.append(f"**{describe_outcome(outcome)}**")
-        out.append("")
-        out.append(f"[▶ 開新的一局]({issue_link(repo, 'chess|new')})")
+        out += [f"## {describe_outcome(outcome)}", "",
+                f"**[開新的一局]({new_game})**", ""]
     else:
-        check = "（被將軍！）" if board.is_check() else ""
-        out.append(f"**輪到白棋{check}，選一步：**")
-        out.append("")
-        out.append("<details open><summary>所有合法走法</summary>")
-        out.append("")
-        out.append(render_moves(board, repo))
-        out.append("")
-        out.append("</details>")
+        out += ["## 選一步", "",
+                "點一個走法，會幫你開好一個 Issue，直接送出就好。"
+                "大約一分鐘後黑貓會回一步，重新整理就看得到。", "",
+                render_moves(board, repo), "",
+                "<sub>字母是棋子：N 騎士、B 主教、R 城堡、Q 皇后、K 國王，士兵不寫；"
+                "後面是走到哪一格。x 吃掉、+ 將軍、# 將死、O-O 入堡、"
+                "=Q 是士兵走到底變皇后。</sub>", ""]
 
-    r = state["record"]
-    out.append("")
-    out.append(f"<sub>戰績　訪客 {r['white']} 勝 · AI {r['black']} 勝 · "
-               f"和棋 {r['draw']}　｜　第 {board.fullmove_number} 回合</sub>")
+    story = ""
+    if last:
+        story = f"上一步是 {user_link(last['user'])} 走的 `{last['white']}`"
+        if last.get("black"):
+            story += f"，黑貓回了 `{last['black']}`"
+        story += "。"
+    out.append(f"{story}到目前為止：訪客 {r['white']} 勝、"
+               f"黑貓 {r['black']} 勝、和棋 {r['draw']}。")
     return "\n".join(out)
 
 
@@ -427,7 +444,7 @@ def handle(title, user, state):
             return "目前這局還沒下完，等分出勝負後才能開新局喔。"
         state["moves"] = []
         state["last"] = None
-        return "已經開了新的一局，輪到你下白棋！"
+        return "已經開了新的一局，你是白貓，先走！"
 
     if action != "move" or len(parts) < 3:
         return "看不懂這個指令，請從 README 上的連結下棋。"
@@ -478,7 +495,7 @@ def main():
     state = load_state()
     message = handle(title, user, state)
     save_state(state)
-    write_svg(board_from(state))
+    write_boards(state, board_from(state))
     write_readme(render(state, repo))
 
     message += f"\n\n[回到棋盤](https://github.com/{repo})"
